@@ -598,6 +598,7 @@ def build(pms, listing, prices, market, overrides, rules, funnel, rankings, cont
         layer = "fixed_override" if over.get("price_type") == "fixed" else "customization_stack"
         if over.get("price") is not None and over.get("price_type") != "fixed":
             layer = "relative_override"
+        floor_known = first_known(number(price.get("effective_min_price")), bounds["min"])
         row = {
             "date": date,
             "days_out": days_out,
@@ -613,8 +614,9 @@ def build(pms, listing, prices, market, overrides, rules, funnel, rankings, cont
             "market_occ_stly": values["occ_stly"],
             "layer": layer,
             "override": over or None,
-            "at_floor": first_known(number(price.get("suggested")), net) <= (
-                first_known(number(price.get("effective_min_price")), bounds["min"])) + 0.005
+            # Beyond: no listing min and no per-night effective min means no floor to sit on.
+            "at_floor": (floor_known is not None and first_known(number(price.get("suggested")), net)
+                         <= floor_known + 0.005)
             if beyond else (not no_floor and net == bounds["min"]),
             "at_ceiling": (not no_ceiling and net >= bounds["max"] - 0.005) if beyond
             else (not no_ceiling and net == bounds["max"]),
@@ -704,8 +706,9 @@ def build(pms, listing, prices, market, overrides, rules, funnel, rankings, cont
             # No min on the listing: the comp set's lower quartile (net) stands in as the floor.
             floor = bounds["min"]
             if no_floor:
-                floor = (math.ceil(row["p25"] / multiplier - 1e-9)
-                         if row.get("p25") is not None else 0)
+                # Beyond rows carry no p25; AirROI's ADR p25 is its lower quartile, as for the min.
+                p25 = first_known(row.get("p25"), (comps_ref or {}).get("adr_p25") if beyond else None)
+                floor = math.ceil(p25 / multiplier - 1e-9) if p25 is not None else 0
             if row.get("direction") == "raise":
                 lower = max(floor, math.ceil(row["net"] * 1.05))
                 upper = min(ceiling, math.floor(row["net"] * (1 + max_delta)))

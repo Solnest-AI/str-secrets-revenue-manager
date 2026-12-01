@@ -15,6 +15,9 @@ listings, and most listings in several other accounts, have no max).
   base above the max, or a price of zero each get their own sentence with the numbers in it.
 - **Setup runs the same check**, so it no longer calls a listing ready that the first run then
   refuses. Such a listing prints `CANNOT BE PRICED YET (why)`, not `NOT IN PRICELABS`.
+- **Beyond with no min anywhere is analysed too.** A Beyond listing with no min and no per-night
+  effective min crashed (`None + 0.005`) instead of being refused. It is now analysed by the same
+  rule: AirROI's ADR lower quartile is the floor, and the card says what min to set.
 - **A price change on a listing with no min or no max is refused in plain words.** The writer
   checks every change against min, base and max, so it needs all three. It always refused; it
   used to say `live max is not a number: None`.

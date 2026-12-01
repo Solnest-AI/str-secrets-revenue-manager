@@ -41,10 +41,16 @@ class BlankMax(unittest.TestCase):
                          [(c["date"], c["review_net_range"]) for c in far["candidates"]])
 
     def test_a_raise_range_with_no_ceiling_still_stops_at_the_move_limit(self):
-        result = compute(bundle_with(max=None))
-        for row in result["candidates"]:
-            lower, upper = row["review_net_range"]
-            self.assertLessEqual(upper, math.floor(row["net"] * 1.15))
+        # Market well above the 144 Airbnb price, so open nights get raise scenarios; with no
+        # max, only the 15% move limit holds them (net 120 -> 138, never more).
+        bundle = bundle_with(max=None)
+        for row in bundle["inputs"]["market"]["data"]:
+            row.update(p25=200, p50=220, p75=240, p90=260)
+        result = compute(bundle)
+        raises = [c for c in result["candidates"] if c.get("direction") == "raise"]
+        self.assertTrue(raises)
+        for row in raises:
+            self.assertEqual(row["review_net_range"][1], math.floor(row["net"] * 1.15))
 
     def test_the_card_says_there_is_no_ceiling(self):
         result = compute(bundle_with(max=None))
@@ -97,6 +103,32 @@ class BlankMin(unittest.TestCase):
         result = compute(bundle_with(min=None, max=None))
         self.assertIn(result["status"], ("analysable", "degraded"))
         self.assertIn("none/120/none", render(result, "run-1", METRICS))
+
+
+class BeyondBlankMin(unittest.TestCase):
+    """Beyond with no listing min AND no per-night effective min crashed (None + 0.005) where
+    it used to be refused. It is analysed by the same rule: AirROI's ADR p25 is the floor."""
+
+    def test_no_min_anywhere_is_analysed_with_the_comp_quartile_floor(self):
+        import test_beyond_runner as T
+        card = T.Card("test_full_beyond_card_prices_and_names_every_gap")
+        card.setUp()
+        self.addCleanup(card.tearDown)
+        fake = T.beyond_fake()
+        fake.cust["min-max-prices"].update({"min-price": None, "seasonal-prices": []})
+        code, brief, run = card.run_card(fake)
+        facts = run["facts"]
+        self.assertEqual((code, facts["status"], facts["blockers"]), (0, "degraded", []), brief)
+        self.assertIn("Bounds min/base/max: none/200/none", brief)
+        self.assertFalse(any(r["at_floor"] for r in facts["daily"]))
+        floor = math.ceil(facts["comp_reference"]["adr_p25"] / 1.15 - 1e-9)  # 200 / 1.15 -> 174
+        self.assertEqual((facts["min_price"]["action"], facts["min_price"]["recommended"]), ("set", floor))
+        self.assertIn(f"Recommended min price: set to {floor} net", brief)
+        self.assertTrue(facts["candidates"])
+        for row in facts["candidates"]:
+            self.assertGreaterEqual(row["review_net_range"][0], floor)
+        # a 160 night's +5% raise (168) is lifted to the floor
+        self.assertIn([floor, 184], [c["review_net_range"] for c in facts["candidates"]])
 
 
 class StillRefused(unittest.TestCase):
