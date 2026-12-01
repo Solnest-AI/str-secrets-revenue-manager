@@ -193,8 +193,9 @@ class Onboarding(unittest.TestCase):
     """setup_properties (fakes) -> the upserted row -> read_context -> analyze90.run_live's branch."""
 
     def run_setup(self, pms, env, *, pricelabs=True, extra_servers=None, markup_args=("--markup", "airbnb=16"),
-                  channels=None):
+                  channels=None, listing_prices=None):
         fake = FakePMS(f"{pms}-prop-1")
+        listing_prices = {"min": 80, "base": 120, "max": 200} if listing_prices is None else listing_prices
         if channels:
             base = fake.prop()
             base["listings"] = [{"platform": c, "platform_id": f"{c}-1"} for c in channels]
@@ -205,7 +206,7 @@ class Onboarding(unittest.TestCase):
         with TmpHome(servers, env) as h, \
                 mock.patch("_pms_registry.adapter", return_value=fake), \
                 mock.patch.object(Sources, "pricelabs_inventory", return_value={fake.pid: pms}), \
-                mock.patch.object(Sources, "listing", return_value={"id": fake.pid, "pms": pms}), \
+                mock.patch.object(Sources, "listing", return_value={"id": fake.pid, "pms": pms, **listing_prices}), \
                 mock.patch("_rank_intellihost.IntelliHostSource.airbnb_map", return_value={"1734": "11"}), \
                 mock.patch.object(setup_properties, "post_sql", side_effect=lambda p, t, s: sql.append(s)), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -213,6 +214,24 @@ class Onboarding(unittest.TestCase):
         return code, sql, out.getvalue(), err.getvalue(), fake
 
     GUESTY = {"GUESTY_CLIENT_ID": "cid", "GUESTY_CLIENT_SECRET": "s"}
+
+    def test_a_listing_with_no_max_or_min_in_pricelabs_is_set_up_and_ready(self):
+        code, sql, out, err, _ = self.run_setup("guesty", {**self.GUESTY, "PRICELABS_API_KEY": "pl"},
+                                                listing_prices={"min": None, "base": 120, "max": None})
+        self.assertEqual(code, 0, err)
+        self.assertIn("1 ready to price", out)
+        self.assertNotIn("CANNOT BE PRICED YET", out)
+
+    def test_a_listing_the_first_run_would_refuse_is_named_at_setup_with_the_fix(self):
+        code, sql, out, err, _ = self.run_setup("guesty", {**self.GUESTY, "PRICELABS_API_KEY": "pl"},
+                                                listing_prices={"min": 150, "base": 120, "max": 200})
+        self.assertEqual(code, 2)
+        self.assertIn("❌ Lake House: CANNOT BE PRICED YET (This listing's minimum price (150) is above "
+                      "its base price (120) in PriceLabs.", out)
+        self.assertNotIn("NOT IN PRICELABS", out)
+        self.assertNotIn("maps to a PriceLabs listing", err)
+        self.assertIn("PriceLabs", err)
+        self.assertEqual(sql, [])
 
     def test_a_listed_ota_without_a_markup_stops_setup_and_writes_nothing(self):
         code, sql, out, err, _ = self.run_setup("guesty", self.GUESTY, channels=("airbnb2", "homeaway2"))
@@ -262,7 +281,8 @@ class Onboarding(unittest.TestCase):
 
         def listing(self_, lid, pms_name):
             seen["listing"] = (lid, pms_name)
-            return {"id": lid, "pms": pms_name}
+            # a real PriceLabs listing always carries its prices; setup now checks them
+            return {"id": lid, "pms": pms_name, "min": 80, "base": 120, "max": 200}
 
         stub = lambda *a, **k: {"data": [], "total": 0, "complete": True}  # noqa: E731
         args = SimpleNamespace(property="Lake House", start=None, settings=None, days=30, refresh_context=False, pms=pms)

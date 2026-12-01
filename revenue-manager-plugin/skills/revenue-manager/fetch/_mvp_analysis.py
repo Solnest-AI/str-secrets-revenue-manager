@@ -132,6 +132,22 @@ def min_price_recommendation(bounds, rows, multiplier, max_delta, comp_p25=None,
             else "ahead" if occ > mkt + PACE_BAND_PP else "even")
     pace_txt = (f"your next {NEAR_TERM_DAYS} nights are {occ:.0f}% booked vs the market's "
                 f"{mkt:.0f}%" if pace != "unknown" else "pace vs the market is unreadable")
+    if current is None:
+        # The host set no min. Say what it should be: the comp lower quartile (net), never
+        # above base. With no quartile to read there is no number to give, and the card says so.
+        recommended = None
+        if p25_net is not None:
+            recommended = min(math.ceil(p25_net - 1e-9), math.floor(bounds["base"] + 1e-9))
+        reason = ("this listing has no minimum price, so nothing stops a night being priced far "
+                  "below the market" + (f"; {quartile} is {rounded(p25_net):g} net"
+                                        if p25_net is not None
+                                        else "; the comp lower quartile is unavailable, so there "
+                                             "is no number to suggest yet"))
+        return {"current": None, "recommended": recommended, "action": "set", "reason": reason,
+                "large_move": False,
+                "uncapped_target": rounded(p25_net) if p25_net is not None else None,
+                "floor_open_near": 0, "open_near": len(open_near), "floor_sold_near": 0,
+                "pace": pace, "comp_p25_net": rounded(p25_net) if p25_net is not None else None}
     many_floor = floor_open >= 3 and open_near and floor_open / len(open_near) >= 0.30
     lo, hi = current * (1 - max_delta), current * (1 + max_delta)
     action, target, reason = "keep", current, None
@@ -300,6 +316,31 @@ def zero_value_question(zero_stays, rows, lead, pre_pace_wheel, wheel, min_price
     }
 
 
+def check_bounds(bounds, no_floor, no_ceiling, tool):
+    """Refuse a listing whose prices cannot be trusted, in words the host can act on."""
+    where = f"Fix it on the listing in {tool}, then run this again."
+    label = {"min": "minimum", "base": "base", "max": "maximum"}
+    if bounds["base"] is None:
+        raise CannotAnalyze(f"This listing has no base price in {tool}, so there is nothing to "
+                            f"price from. Set a base price on the listing in {tool}, then run "
+                            "this again.")
+    for key in ("min", "base", "max"):
+        blank = (key == "min" and no_floor) or (key == "max" and no_ceiling)
+        if blank:
+            continue
+        if bounds[key] is None or bounds[key] <= 0:
+            raise CannotAnalyze(f"This listing's {label[key]} price in {tool} is not a price above "
+                                f"zero. {where}")
+    if not no_floor and bounds["min"] > bounds["base"]:
+        raise CannotAnalyze(f"This listing's minimum price ({bounds['min']:g}) is above its base "
+                            f"price ({bounds['base']:g}) in {tool}. The minimum has to be at or "
+                            f"below the base. {where}")
+    if not no_ceiling and bounds["base"] > bounds["max"]:
+        raise CannotAnalyze(f"This listing's base price ({bounds['base']:g}) is above its maximum "
+                            f"price ({bounds['max']:g}) in {tool}. The base has to be at or below "
+                            f"the maximum. {where}")
+
+
 def build(pms, listing, prices, market, overrides, rules, funnel, rankings, context, as_of,
           pile=None, today=None, pricing="pricelabs", comps=None, rank_gap=None):
     """Full daily coverage is stored; only rollups and actionable exceptions are emitted.
@@ -336,13 +377,14 @@ def build(pms, listing, prices, market, overrides, rules, funnel, rankings, cont
     if listing.get("currency") != pms["property"]["currency"]:
         raise CannotAnalyze("PMS and listing currencies disagree")
     bounds = {k: number(listing.get(k)) for k in ("min", "base", "max")}
-    no_ceiling = beyond and listing.get("max") is None  # Beyond: blank max = no ceiling
+    # A blank max is "the host set no ceiling" and a blank min is "the host set no floor", in
+    # PriceLabs as in Beyond. Neither stops the run (live 2026-11-30: 22 of one host's 23
+    # PriceLabs listings had max null and every run was refused). A blank base does: the
+    # pricing tool has nothing to price from. Each refusal says what is wrong and where to fix it.
+    no_ceiling = listing.get("max") is None
+    no_floor = listing.get("min") is None
     ceiling = math.inf if no_ceiling else bounds["max"]
-    if (
-        any(v is None or v <= 0 for k, v in bounds.items() if not (no_ceiling and k == "max"))
-        or not bounds["min"] <= bounds["base"] <= ceiling
-    ):
-        raise CannotAnalyze("Listing min/base/max are missing or inconsistent")
+    check_bounds(bounds, no_floor, no_ceiling, tool)
     price_map = {r["date"]: r for r in prices["data"]}
     market_map = {r["date"]: r for r in market["data"]}
     if (
@@ -397,6 +439,12 @@ def build(pms, listing, prices, market, overrides, rules, funnel, rankings, cont
     if pms["coverage"].get("pms_arrival_rules_exposed") is False:
         notes.append("Your PMS does not expose check-in or check-out day rules, so nights are read as "
                      "having none. If you block arrivals on certain days, check those nights yourself.")
+    if no_floor:
+        notes.append(f"This listing has no minimum price in {tool}. Nothing here suggests a price "
+                     "below the comp set's lower quartile, and the card says what minimum to set.")
+    if no_ceiling and not beyond:
+        notes.append(f"This listing has no maximum price in {tool}, so no ceiling was applied. "
+                     "Raises are still held to the move limit.")
     max_delta, delta_note = movement_cap(context.get("settings", {}))
     if delta_note:
         notes.append(delta_note)
@@ -567,9 +615,9 @@ def build(pms, listing, prices, market, overrides, rules, funnel, rankings, cont
             "override": over or None,
             "at_floor": first_known(number(price.get("suggested")), net) <= (
                 first_known(number(price.get("effective_min_price")), bounds["min"])) + 0.005
-            if beyond else net == bounds["min"],
+            if beyond else (not no_floor and net == bounds["min"]),
             "at_ceiling": (not no_ceiling and net >= bounds["max"] - 0.005) if beyond
-            else net == bounds["max"],
+            else (not no_ceiling and net == bounds["max"]),
             "action": "hold_unavailable" if not opened else "monitor",
             "flags": [],
             "demand": price.get("demand_desc"),
@@ -653,11 +701,16 @@ def build(pms, listing, prices, market, overrides, rules, funnel, rankings, cont
             if guard:
                 row["withheld_by_guard"] = guard
             # This is a review range, not a provider operation or an automatic recommendation.
+            # No min on the listing: the comp set's lower quartile (net) stands in as the floor.
+            floor = bounds["min"]
+            if no_floor:
+                floor = (math.ceil(row["p25"] / multiplier - 1e-9)
+                         if row.get("p25") is not None else 0)
             if row.get("direction") == "raise":
-                lower = max(bounds["min"], math.ceil(row["net"] * 1.05))
+                lower = max(floor, math.ceil(row["net"] * 1.05))
                 upper = min(ceiling, math.floor(row["net"] * (1 + max_delta)))
             else:
-                lower = max(bounds["min"], math.ceil(row["net"] * (1 - max_delta)))
+                lower = max(floor, math.ceil(row["net"] * (1 - max_delta)))
                 upper = min(ceiling, math.floor(row["net"] * 0.95))
             if lower > upper:
                 row["action"] = "review_bounds"
@@ -1076,9 +1129,10 @@ def render_zero_value_question(q, currency=None):
                      f"{', '.join(r['as_shown']) or 'none'})")
     if p.get("min_price"):
         m = p["min_price"]
-        verb = {"lower": "lower to", "raise": "raise to", "keep": "keep at"}
-        parts.append(f"min price {verb[m['action']]} {m['recommended']:g} (as shown: "
-                     f"{verb[m['as_shown_action']]} {m['as_shown_recommended']:g})")
+        verb = {"lower": "lower to", "raise": "raise to", "keep": "keep at", "set": "set to"}
+        amount = lambda v: "no number yet" if v is None else f"{v:g}"  # noqa: E731
+        parts.append(f"min price {verb[m['action']]} {amount(m['recommended'])} (as shown: "
+                     f"{verb[m['as_shown_action']]} {amount(m['as_shown_recommended'])})")
     if parts:
         paid = "it was" if one else "they were all"
         lines.append(f"  If {paid} paid: " + "; ".join(parts) + ". Revenue figures still leave out "
@@ -1122,6 +1176,7 @@ def render(pack, run_id, metrics):
     comp_n = pack.get("comp_count")
     comp_txt = "unknown" if comp_n is None else comp_n
     ceiling = "none" if pack["bounds"]["max"] is None else f"{pack['bounds']['max']:g}"
+    floor_txt = "none" if pack["bounds"]["min"] is None else f"{pack['bounds']['min']:g}"
     lines = [
         f"{pack['property']['name']} | {pack['window']['start_date']} to "
         f"{pack['window']['end_date_exclusive']} (checkout boundary) | "
@@ -1168,7 +1223,7 @@ def render(pack, run_id, metrics):
     import flywheel_brief
     lines.extend([""] + flywheel_brief.render(pack) + [""])
     lines += [
-        f"Run {run_id}. Bounds min/base/max: {pack['bounds']['min']:g}/"
+        f"Run {run_id}. Bounds min/base/max: {floor_txt}/"
         f"{pack['bounds']['base']:g}/{ceiling}. "
         "Markups " + ", ".join(f"{k} {v:g}%" for k, v in pack["markups"].items())
         + " (operator-confirmed); market comparison uses the "
@@ -1199,7 +1254,14 @@ def render(pack, run_id, metrics):
     elif comp_n < THIN_COMPS:
         lines.append(f"Heads up: based on only {comp_n} comps, treat as a rough guide.")
     mp = pack.get("min_price")
-    if mp:
+    if mp and mp["action"] == "set":
+        lines.append(
+            (f"Recommended min price: set to {mp['recommended']:g} net (currently none)"
+             if mp["recommended"] is not None
+             else "Recommended min price: set one (currently none)")
+            + f". {str(mp['reason']).rstrip('. ').capitalize()}."
+        )
+    elif mp:
         verb = {"lower": "lower to", "raise": "raise to", "keep": "keep at"}[mp["action"]]
         lines.append(
             f"Recommended min price: {verb} {mp['recommended']:g} net "

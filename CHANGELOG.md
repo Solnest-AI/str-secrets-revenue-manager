@@ -1,5 +1,24 @@
 # Changelog
 
+## 5.0.11
+
+A listing with no max, or no min, in PriceLabs is analysed. Before, every such listing was refused
+with "Listing min/base/max are missing or inconsistent" (live 2026-11-30: 22 of one host's 23
+listings, and most listings in several other accounts, have no max).
+
+- **A blank max means no ceiling.** Raises are still held to the move limit, no night counts as
+  "at the ceiling", and the card says so. Beyond already worked this way.
+- **A blank min means no floor.** Nothing is suggested below the comp set's lower quartile, no
+  night counts as "at the floor", and the card says what min to set
+  (`Recommended min price: set to ...`). The host is never told to set one to get an analysis.
+- **A refusal says what is wrong and where to fix it.** No base price, a min above the base, a
+  base above the max, or a price of zero each get their own sentence with the numbers in it.
+- **Setup runs the same check**, so it no longer calls a listing ready that the first run then
+  refuses. Such a listing prints `CANNOT BE PRICED YET (why)`, not `NOT IN PRICELABS`.
+- **A price change on a listing with no min or no max is refused in plain words.** The writer
+  checks every change against min, base and max, so it needs all three. It always refused; it
+  used to say `live max is not a number: None`.
+
 ## 5.0.10
 
 Setup, found in the night-before audit (nothing in the plugin changed):

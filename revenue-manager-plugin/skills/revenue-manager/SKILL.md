@@ -185,6 +185,7 @@ Every number you surface and every change you propose passes through these eight
 ### 2.1 Floor / Ceiling per listing (min/max bounds)
 
 - The pricing tool's min and max are the floor and ceiling. Read them live (`pricelabs_get_listing` / `pricelabs_list_listings`: `min`, `max`, `base`). A listing the PMS prices itself has no floor in any PMS API: its floor is the stored `property_config.settings.min_price` (Step 8).
+- **A blank min or max is not a stop.** A blank max means the host set no ceiling: raises are still held to the max-delta. A blank min means the host set no floor: nothing is suggested below the comp set's lower quartile, and the card says what min to set. Only a blank base, or a min above base, or a base above max, stops the run, and the stop says what to fix in the pricing tool. Never tell the host they must set a min or a max to get an analysis.
 - Store them in `property_config` as `min_price` / `max_price`. If already there, reconcile and keep the live values as source of truth (note any drift).
 - **Never silently recommend a price outside the floor/ceiling.** Don't clamp quietly; surface it: *"This date wants $X, which is above your ceiling of $Y. Want to raise the ceiling, or hold at the cap?"*
 - The operator can **override a bound in plain English** ("raise the max on the lake house to $600"). Persist it to `property_config.min_price` / `max_price` and note it in the audit.

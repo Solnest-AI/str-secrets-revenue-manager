@@ -228,6 +228,25 @@ def match_min_prices(min_prices: dict, props: list) -> dict:
     return out
 
 
+def listing_gap(listing: dict, tool: str):
+    """Why the analysis would refuse this listing's min/base/max, or None when it would not.
+    The same check the analysis runs, so setup never calls a listing ready that the first
+    run then refuses (live 2026-11-30)."""
+    from _mvp_analysis import check_bounds, number
+    bounds = {k: number(listing.get(k)) for k in ("min", "base", "max")}
+    try:
+        check_bounds(bounds, listing.get("min") is None, listing.get("max") is None, tool)
+    except CannotAnalyze as exc:
+        return str(exc)
+    return None
+
+
+def cannot_price_line(name, why: str) -> str:
+    """One listing PriceLabs has, whose prices the runner will refuse. Its own line: it is not
+    a missing listing, and the fix is on the listing, not in the mapping."""
+    return f"  ❌ {name}: CANNOT BE PRICED YET ({why})"
+
+
 def pricing_tool_for(mapped_to_pricelabs: bool, stated: str = "auto"):
     """PriceLabs when the property maps to a PriceLabs listing; Beyond when the operator says so;
     otherwise None (the PMS owns the prices)."""
@@ -538,7 +557,7 @@ def main(argv=None) -> int:
                        "IntelliHost is connected, but reading it needs IntelliHost Premium; ranking comes from "
                        "RankBreeze or shows as a named gap" if str(exc) == PREMIUM_GAP else f"IntelliHost could not be read ({exc})")
         now = datetime.now(timezone.utc)
-        rows, missing, unpriced = [], [], []
+        rows, missing, unpriced, refused = [], [], [], []
         for p in props:
             p_markups, no_markup = property_markups(p, markups, overrides, pms)
             if no_markup:
@@ -559,9 +578,13 @@ def main(argv=None) -> int:
                     missing.append((p.get("name") or p["id"], "no PriceLabs listing has this PMS id"))
                     continue
                 try:
-                    sources.listing(p["id"], pl_pms)
+                    live_listing = sources.listing(p["id"], pl_pms)
                 except CannotAnalyze as exc:
                     missing.append((p.get("name") or p["id"], str(exc)))
+                    continue
+                gap = listing_gap(live_listing, "PriceLabs")
+                if gap:
+                    refused.append((p.get("name") or p["id"], gap))
                     continue
             ab, ab_note = pick_airbnb(p, rb, chosen_airbnb.get(str(p["id"])))
             rows.append({"property_id": p["id"], "display_name": p.get("name"), "airbnb_note": ab_note,
@@ -615,6 +638,13 @@ def main(argv=None) -> int:
                       "read it until it is mapped.")
             else:
                 print(f"  ❌ {name}: NOT IN PRICELABS under the same {label} id ({why}). The runner cannot price it.")
+        for name, why in refused:
+            print(cannot_price_line(name, why))
+        if not rows and refused and not missing:
+            raise SetupError(f"No {label} property can be priced yet. PriceLabs has "
+                             f"{'it' if len(refused) == 1 else 'them'}, but the prices on "
+                             f"{'the listing' if len(refused) == 1 else 'each listing'} need fixing "
+                             "in PriceLabs first (each ❌ line above says what). Nothing was written.")
         if not rows:
             raise SetupError(f"No {label} property maps to a PriceLabs listing, so there is nothing to set up"
                              if has_pricelabs else f"{label} returned no listed property, so there is nothing to set up")
