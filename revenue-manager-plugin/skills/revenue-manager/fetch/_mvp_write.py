@@ -233,6 +233,14 @@ class Live:
                # which group's seasonal profile this listing can inherit (seasons())
                "group_id": item.get("group_id"), "subgroup_id": item.get("subgroup_id")}
         for f in LISTING_FIELDS:
+            if item.get(f) is None and f in ("min", "max"):
+                # The analysis runs without a min or a max; a price change does not. The checks
+                # that keep a change inside min <= base <= max need all three to be real.
+                word = {"min": "minimum", "max": "maximum"}[f]
+                raise CannotWrite(f"This listing has no {word} price in PriceLabs. A price change "
+                                  f"from here is checked against the minimum and the maximum, so it "
+                                  f"needs both. Set a {word} price on the listing in PriceLabs, then "
+                                  "plan the change again. Nothing was sent.")
             v = _num(item.get(f), f"live {f}")
             if v <= 0:
                 raise CannotWrite(f"live {f} is {v}; refusing to plan against it")

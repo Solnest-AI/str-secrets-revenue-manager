@@ -1,5 +1,29 @@
 # Changelog
 
+## 5.2.1
+
+A listing with no max, or no min, in PriceLabs is analysed. (The same fix as 5.0.11 on the hosted line, now on this one, and working with custom seasonal profiles.) Before, every such listing was refused
+with "Listing min/base/max are missing or inconsistent" (live 2026-11-30: 22 of one host's 23
+listings, and most listings in several other accounts, have no max).
+
+- **A blank max means no ceiling.** Raises are still held to the move limit, no night counts as
+  "at the ceiling", and the card says so. Beyond already worked this way.
+- **A blank min means no floor.** Nothing is suggested below the comp set's lower quartile, no
+  night counts as "at the floor", and the card says what min to set
+  (`Recommended min price: set to ...`). The host is never told to set one to get an analysis.
+- **A custom seasonal profile still sets each night's own min and max** when the listing has none.
+  A night no season covers has no floor or ceiling of its own. The min line on the card no longer
+  breaks when a season sets the min and the listing has none.
+- **A refusal says what is wrong and where to fix it.** No base price, a min above the base, a
+  base above the max, or a price of zero each get their own sentence with the numbers in it.
+- **Setup runs the same check**, so it no longer calls a listing ready that the first run then
+  refuses. Such a listing prints `CANNOT BE PRICED YET (why)`, not `NOT IN PRICELABS`.
+- **Beyond with no min anywhere is analysed too.** A Beyond listing with no min and no per-night
+  effective min crashed (`None + 0.005`) instead of being refused. It is now analysed by the same
+  rule: AirROI's ADR lower quartile is the floor, and the card says what min to set.
+- **A price change on a listing with no min or no max is refused in plain words.** The writer
+  checks every change against min, base and max, so it needs all three. It always refused; it
+  used to say `live max is not a number: None`.
 ## 5.2.0
 
 Updates install themselves, in plain English.

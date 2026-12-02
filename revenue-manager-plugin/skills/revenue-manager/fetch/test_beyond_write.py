@@ -108,12 +108,13 @@ class FakeBeyond:
         eff = mm["min-price"]
         for s in mm["seasonal-prices"]:
             if s["start-date"] <= d <= s["end-date"] and s.get("min-price"):
-                eff = max(eff, s["min-price"])
+                eff = max(eff or 0, s["min-price"])
         return eff
 
     def entry(self, d):
         mm = self.cust["min-max-prices"]
-        modeled = max(self.modeled[d], self.floor(d))
+        floor = self.floor(d)  # None: no listing min and no seasonal min on this night
+        modeled = self.modeled[d] if floor is None else max(self.modeled[d], floor)
         if mm["max-price"] is not None:
             modeled = min(modeled, mm["max-price"])
         ov, kind = self.overrides.get(d), None
@@ -125,7 +126,7 @@ class FakeBeyond:
         return {"type": "calendar-entries", "id": d, "attributes": {
             "date": d, "availability": "booked" if d in self.booked else "available",
             "price": int(price), "price-posted": int(price),
-            "effective-min-price": int(self.floor(d)),
+            "effective-min-price": floor and int(floor),
             "effective-max-price": mm["max-price"] and int(mm["max-price"]),
             "price-override-type": kind, "factors": [{"key": "seasonality", "order": 1,
                                                       "ratio": 0.1, "amount": 10}]}}
