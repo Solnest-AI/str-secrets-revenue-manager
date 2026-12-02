@@ -104,7 +104,7 @@ class SetupEndToEnd(unittest.TestCase):
                 mock.patch.object(Sources, "pricelabs_inventory", return_value={"some-other-id": "guesty"}), \
                 mock.patch.object(Sources, "pricelabs_listings", return_value=rows), \
                 mock.patch.object(Sources, "listing", side_effect=lambda lid, pms: seen.append((lid, pms)) or
-                                  {"id": lid, "pms": pms}), \
+                                  {"id": lid, "pms": pms, "min": 80, "base": 120, "max": 200}), \
                 mock.patch.object(setup_properties, "post_sql", side_effect=lambda p, t, s: sql.append(s)), \
                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
             code = setup_properties.main(["--pms", "guesty", "--markup", "airbnb=16", "--db", str(h.home / "w.db")])
