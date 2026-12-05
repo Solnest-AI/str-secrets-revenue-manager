@@ -164,6 +164,10 @@ tools refuse without `confirm: true` and guard the price (type, currency, min/ma
   `_wheelhouse_runner.py`): price recommendations, the price calendar and custom rates, a degraded
   card with every missing input named. DOCS-ONLY: no live account has tested it.
 - Uses "custom rates" instead of "DSOs". Changes: exact by-hand steps only.
+- Several pricing tools at once: `setup_properties.py --pricing auto` with two or more of PriceLabs,
+  Beyond and Wheelhouse connected picks the tool PER PROPERTY (PriceLabs if it has the property,
+  else Beyond, else Wheelhouse) and records it in that property's row; `analyze90.py --pricing auto`
+  then follows each row. One tool connected, or an explicit `--pricing`, works as before.
 
 ## Optional enrichment reference (read-only; detect-and-use; never a critical path)
 
