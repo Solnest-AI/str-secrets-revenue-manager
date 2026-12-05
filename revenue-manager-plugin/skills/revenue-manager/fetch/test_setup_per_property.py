@@ -52,6 +52,9 @@ class FakeSources:
     def pricelabs_inventory(self):
         return {pid: "guesty" for pid in self.pricelabs}
 
+    def pricelabs_listings(self):   # 5.2: PriceLabs rows matched by channel id (S2-022); none here
+        return []
+
     def listing(self, lid, pms):
         return {"min": 100, "base": 150, "max": 300}
 
@@ -129,9 +132,10 @@ class PerPropertyTool(unittest.TestCase):
         self.assertTrue(ok[0].startswith("  ✅ House 1: PriceLabs ✅"), ok[0])
         self.assertTrue(ok[2].startswith("  ✅ House 3: Wheelhouse ✅ (Guesty id)"), ok[2])
         self.assertIn("Prices set by Wheelhouse", ok[2])
-        self.assertIn("  ❌ House 5: NOT IN ANY CONNECTED PRICING TOOL (no PriceLabs listing has this PMS id; "
-                      "Wheelhouse: no active Wheelhouse listing has its PMS id, Airbnb id or exact name). "
-                      "The runner cannot price it.", out)
+        # (5.2 adds why the PriceLabs channel match failed after "has this PMS id".)
+        self.assertRegex(out, r"  ❌ House 5: NOT IN ANY CONNECTED PRICING TOOL \(no PriceLabs listing has this PMS id[^;]*; "
+                              r"Wheelhouse: no active Wheelhouse listing has its PMS id, Airbnb id or exact name\)\. "
+                              r"The runner cannot price it\.")
         self.assertNotIn("g5", rows)
         self.assertIn("SETUP DONE: 4 properties configured, 4 ready to price.", out)
 
@@ -167,9 +171,12 @@ class OneToolIsUnchanged(unittest.TestCase):
     def test_pricelabs_only(self):
         code, out, rows = run({"pricelabs"}, pricelabs={"g1", "g2"})
         self.assertEqual(code, 0)
-        self.assertEqual(lines(out, "❌"), [
-            f"  ❌ House {i}: NOT IN PRICELABS under the same Guesty id (no PriceLabs listing has this PMS id). "
-            "The runner cannot price it." for i in (3, 4, 5)])
+        missed = lines(out, "❌")
+        self.assertEqual(len(missed), 3)
+        for i, line in zip((3, 4, 5), missed):
+            self.assertTrue(line.startswith(f"  ❌ House {i}: NOT IN PRICELABS under the same Guesty id (no PriceLabs "
+                                            "listing has this PMS id"), line)
+            self.assertTrue(line.endswith("The runner cannot price it."), line)
         self.assertEqual([x.split("  RankBreeze")[0] for x in lines(out, "✅")],
                          ["  ✅ House 1: PriceLabs ✅", "  ✅ House 2: PriceLabs ✅"])
         self.assertEqual({pid: s["pricing_tool"] for pid, s in rows.items()}, {"g1": "pricelabs", "g2": "pricelabs"})
