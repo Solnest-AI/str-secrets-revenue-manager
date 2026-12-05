@@ -341,6 +341,19 @@ def check_bounds(bounds, no_floor, no_ceiling, tool):
                             f"the maximum. {where}")
 
 
+# Pricing tools read through the DEGRADED path (Beyond first; Wheelhouse reuses it unchanged).
+TOOL_LABELS = {"beyond": "Beyond", "wheelhouse": "Wheelhouse"}
+
+
+def tool_runner(pricing):
+    """The module that names a degraded tool's gaps."""
+    if pricing == "wheelhouse":
+        import _wheelhouse_runner as runner
+    else:
+        import _beyond_runner as runner
+    return runner
+
+
 def build(pms, listing, prices, market, overrides, rules, funnel, rankings, context, as_of,
           pile=None, today=None, pricing="pricelabs", comps=None, rank_gap=None):
     """Full daily coverage is stored; only rollups and actionable exceptions are emitted.
@@ -351,9 +364,10 @@ def build(pms, listing, prices, market, overrides, rules, funnel, rankings, cont
 
     pricing="beyond" is the DEGRADED Beyond mode (_beyond_runner): no market percentiles,
     no rule attribution, no per-night min stay, no calculation time, maybe no ceiling, no
-    pile. Each is a named gap on the card; the PriceLabs path is unchanged."""
-    beyond = pricing == "beyond"
-    tool = "Beyond" if beyond else "PriceLabs"
+    pile. Each is a named gap on the card; the PriceLabs path is unchanged. pricing="wheelhouse"
+    takes the same path with the same rules; only its gaps (_wheelhouse_runner.gaps) differ."""
+    beyond = pricing in TOOL_LABELS
+    tool = TOOL_LABELS.get(pricing, "PriceLabs")
     markup = markups(context, as_of)
     market_channel, market_pct = market_markup(markup)
     multiplier = 1 + market_pct / 100
@@ -409,9 +423,9 @@ def build(pms, listing, prices, market, overrides, rules, funnel, rankings, cont
         try:
             age = BR.read_at_age(prices, as_of)
             if not -0.25 <= age <= 24:
-                blockers.append("The Beyond calendar read is stale or future-dated")
+                blockers.append(f"The {tool} calendar read is stale or future-dated")
         except (KeyError, ValueError, TypeError):
-            blockers.append("The Beyond calendar read time is unreadable")
+            blockers.append(f"The {tool} calendar read time is unreadable")
     else:
         try:
             stamp = datetime.fromisoformat(prices["last_refreshed_at"].replace("Z", "+00:00"))
@@ -540,7 +554,7 @@ def build(pms, listing, prices, market, overrides, rules, funnel, rankings, cont
         if beyond:
             # averages, not percentiles: each night's references are named (see _beyond_runner)
             if values["occ"] is not None and values["occ"] > 100:
-                raise CannotAnalyze("Beyond benchmark occupancy is above 100%")
+                raise CannotAnalyze(f"{tool} benchmark occupancy is above 100%")
             ref, ref_source = BR.reference_for(date, market_map, comps_ref, multiplier)
             low, low_source = BR.low_reference(comps_ref)
         elif any(values[k] is None for k in ("p50", "p75", "p90", "occ")):
@@ -917,8 +931,8 @@ def build(pms, listing, prices, market, overrides, rules, funnel, rankings, cont
     }
     if beyond:
         result.update({
-            "pricing_tool": "beyond",
-            "gaps": BR.gaps(market, listing, prices, comps),
+            "pricing_tool": pricing,
+            "gaps": tool_runner(pricing).gaps(market, listing, prices, comps),
             "market_source": market.get("source") if market["status"] == "ok" else None,
             "market_reason": market.get("reason"),
             "comp_reference": comps_ref,
@@ -1022,7 +1036,7 @@ def render_rules_first(pack, beyond):
     guarded = [r for r in pack["candidates"] if r.get("withheld_by_guard")]
     if beyond or not rf:
         lines.append("Dated price review scenarios, requiring framework/event review and approval "
-                     "(Beyond: no rule stack is read, so there is no rules-first step; a named gap):")
+                     f"({TOOL_LABELS.get(pack.get('pricing_tool'), 'Beyond')}: no rule stack is read, so there is no rules-first step; a named gap):")
         lines += [_candidate_line(r, beyond) for r in residual]
         if not residual:
             lines.append("None emitted." if not pack["blockers"] else "Withheld because a required gate failed.")
@@ -1174,8 +1188,8 @@ def render(pack, run_id, metrics):
             + "\n".join(pack.get("blockers", []) + pack.get("notes", []))
             + f"\nHTTP calls: {metrics['http_calls']}. External writes: 0.\n"
         )
-    beyond = pack.get("pricing_tool") == "beyond"
-    tool = "Beyond" if beyond else "PriceLabs"
+    beyond = pack.get("pricing_tool") in TOOL_LABELS
+    tool = TOOL_LABELS.get(pack.get("pricing_tool"), "PriceLabs")
     comp_n = pack.get("comp_count")
     comp_txt = "unknown" if comp_n is None else comp_n
     ceiling = "none" if pack["bounds"]["max"] is None else f"{pack['bounds']['max']:g}"
@@ -1231,7 +1245,7 @@ def render(pack, run_id, metrics):
         "Markups " + ", ".join(f"{k} {v:g}%" for k, v in pack["markups"].items())
         + " (operator-confirmed); market comparison uses the "
         + f"{pack.get('market_markup_channel', 'airbnb')} markup.",
-        (f"Pricing tool Beyond: calendar read at {pack['price_freshness']['read_at']} (Beyond gives no "
+        (f"Pricing tool {tool}: calendar read at {pack['price_freshness']['read_at']} ({tool} gives no "
          f"calculation time); market: {pack.get('market_source') or 'unavailable'}. Full source "
          "timestamps are in --details." if beyond else
          f"PriceLabs calculated {pack['price_freshness']['age_hours']} hours ago; "
@@ -1244,7 +1258,7 @@ def render(pack, run_id, metrics):
     if beyond:
         # Beyond's benchmark reports no comp count; AirROI's count is the only one there is.
         lines.append(
-            "Heads up: comps behind Beyond's benchmark: unknown"
+            f"Heads up: comps behind {tool}'s benchmark: unknown"
             + (f" ({pack['market_source']})" if pack.get("market_source") else " (no usable benchmark)")
             + ("; AirROI comps: none" if comp_n is None
                else f"; AirROI comps: {comp_n}" + (" (thin)" if comp_n < THIN_COMPS else ""))
@@ -1314,8 +1328,9 @@ def render(pack, run_id, metrics):
         lines.append(f"diagnosis: {pack['flywheel']['headline']}")
     market = pack["flywheel"].get("market") or {}
     if beyond:
-        from _beyond_runner import GAP_PILE, GAP_RULES
-        lines.append("market layer: PriceLabs Market Research does not apply to Beyond; the market "
+        R = tool_runner(pack.get("pricing_tool"))
+        GAP_PILE, GAP_RULES = R.GAP_PILE, R.GAP_RULES
+        lines.append(f"market layer: PriceLabs Market Research does not apply to {tool}; the market "
                      "reference used is named in GAPS.")
         lines.extend(["", f"Rule effectiveness: {GAP_RULES}", f"Suggestions pile: {GAP_PILE}"])
     else:
@@ -1378,7 +1393,8 @@ def render(pack, run_id, metrics):
         "(withheld date by date; the whole run blocks above 20% of open nights); "
         f"{len(pack['reconciliation']['held_dates_absent_from_pl'])} pending-held dates "
         f"absent from {tool}, excluded from candidates."
-        + (" Min stay not compared (Beyond has none per night)." if beyond else "")
+        + ((" Min stay not compared (Wheelhouse's is read, not compared yet)." if tool == "Wheelhouse"
+            else " Min stay not compared (Beyond has none per night).") if beyond else "")
     )
     pending = pack["reconciliation"].get("pending_push") or []
     if pending:

@@ -6,6 +6,7 @@
     python3 fetch/setup_properties.py --markup airbnb=16 --markup vrbo=20 --markup-for "Lake House:vrbo=24"
     python3 fetch/setup_properties.py --markup airbnb=16 --min-price "Lake House=140"
     python3 fetch/setup_properties.py --markup airbnb=16 --pricing beyond   (Beyond users)
+    python3 fetch/setup_properties.py --markup airbnb=16 --pricing wheelhouse   (Wheelhouse users)
 
 The 90-day runner will not price a property without one `property_config` row that maps it
 to PriceLabs (and RankBreeze, if connected) and carries the operator's channel markups. A
@@ -19,7 +20,10 @@ brand-new `str-secrets-summit` project has none. This builds them:
      connected), finds its Beyond listing: the PMS id on a channel listing named for the PMS,
      else the Airbnb room id on an `airbnb` channel listing, else the exact name. A unique match
      or nothing; two candidates is "not guessed". Stored as settings.beyond_listing_id
-     (DOCS-ONLY: Beyond's `channel-listings`, references/beyond.md)
+     (DOCS-ONLY: Beyond's `channel-listings`, references/beyond.md). With --pricing wheelhouse
+     the same three tiers find its Wheelhouse listing (a channel named for the PMS, the Airbnb
+     room id, the exact title or nickname), stored as settings.wheelhouse_listing_id (the
+     channel's listing id) + settings.wheelhouse_channel (DOCS-ONLY: _wheelhouse.py)
   4. finds its RankBreeze listing by Airbnb room id, if RankBreeze is connected
   5. writes one row per property, merged into any row already there
 
@@ -44,6 +48,13 @@ The PMS calendar writer refuses a PMS price write while a pricing tool owns the 
 optional operator floor, `min_price` (--min-price "<property id or exact name>=<amount>", repeat
 per property), is the floor the calendar writer uses when the PMS reports none; without any
 floor it refuses price cuts. A property not named keeps whatever min_price it already has.
+
+PER PROPERTY: with --pricing auto and two or more of PriceLabs, Beyond and Wheelhouse connected,
+each property gets the first tool that has it: PriceLabs (its PMS id is a PriceLabs listing), else
+Beyond (mapped as above), else Wheelhouse (mapped as above). Its row records that tool, and its
+line says which tool prices it. A property none of them has gets no row and one
+"NOT IN ANY CONNECTED PRICING TOOL" line naming why for each tool. With one tool connected (or an
+explicit --pricing) everything above is unchanged.
 
 Exit 0: rows written (or, with --dry-run, shown). Unmapped properties are listed loudly.
 Exit 2: cannot set up (no Supabase connection, no key for the chosen PMS, nothing mapped).
@@ -73,6 +84,7 @@ from _mvp_recommendations import _lit  # noqa: E402
 from _mvp_sources import Sources  # noqa: E402
 from _mvp_store import CannotAnalyze, ReadClient, Store  # noqa: E402
 from _beyond import BeyondSource  # noqa: E402
+from _wheelhouse import WheelhouseSource  # noqa: E402
 
 PMS_NAME = "smartbnb"  # PriceLabs' name for Hospitable
 MAX_DELTA = 0.15       # PRD D8
@@ -252,7 +264,7 @@ def pricing_tool_for(mapped_to_pricelabs: bool, stated: str = "auto"):
     otherwise None (the PMS owns the prices)."""
     if mapped_to_pricelabs:
         return "pricelabs"
-    return "beyond" if stated == "beyond" else None
+    return stated if stated in ("beyond", "wheelhouse") else None
 
 
 def airbnb_ids(prop: dict) -> list:
@@ -317,6 +329,9 @@ PRICELABS_GAP = ("No pricing tool (PriceLabs or Beyond) is connected, so this pr
 BEYOND_UNCONNECTED_GAP = ("Beyond sets this property's prices, but BEYOND_TOKEN is not connected, so the "
                           "90-day runner cannot read Beyond; connect it and run setup_properties.py "
                           "--pricing beyond again")
+WHEELHOUSE_UNCONNECTED_GAP = ("Wheelhouse sets this property's prices, but WHEELHOUSE_API_KEY is not connected, "
+                              "so the 90-day runner cannot read Wheelhouse; connect it and run "
+                              "setup_properties.py --pricing wheelhouse again")
 
 
 def _name(value) -> str:
@@ -342,18 +357,37 @@ def match_beyond(prop: dict, listings: list, pms: str):
     return None, "no Beyond listing has its PMS id, Airbnb id or exact name"
 
 
+def match_wheelhouse(prop: dict, listings: list, pms: str):
+    """((channel listing id, channel), how it matched) or (None, why not). Same tiers and the same
+    "not guessed" stop as match_beyond. Listings are WheelhouseSource.listings() rows."""
+    names = {_name(prop.get("name")), _name(prop.get("public_name"))} - {""}
+    ab = airbnb_id(prop)
+    for how, hits in ((f"{PMS_LABEL.get(pms, pms)} id",
+                       [x for x in listings if x["channel"] == pms and x["id"] == str(prop.get("id"))]),
+                      ("Airbnb id", [x for x in listings if ab and ab in (x.get("airbnb_id"),
+                                     x["id"] if x["channel"] == "airbnb" else None)]),
+                      ("exact name", [x for x in listings if names & {_name(x.get("name")), _name(x.get("nickname"))}])):
+        if len(hits) == 1:
+            return (hits[0]["id"], hits[0]["channel"]), how
+        if hits:
+            return None, f"{len(hits)} Wheelhouse listings share its {how}; not guessed"
+    return None, "no active Wheelhouse listing has its PMS id, Airbnb id or exact name"
+
+
 def build_settings(property_id, airbnb, rankbreeze, markups, now, pms_name=PMS_NAME, pms_source="hospitable",
                    intellihost=None, pricelabs=True, pricing_tool="auto", min_price=None, beyond=None,
-                   gap=None) -> dict:
+                   gap=None, wheelhouse=None) -> dict:
     """`beyond` is the mapped Beyond listing id (the runner reads Beyond through it). `gap`
-    names why a property the operator prices in Beyond has no mapping yet."""
-    tool = "beyond" if beyond else pricing_tool_for(pricelabs, pricing_tool)
+    names why a property the operator prices in Beyond has no mapping yet. `wheelhouse` is the
+    mapped (channel listing id, channel) pair."""
+    tool = "beyond" if beyond else "wheelhouse" if wheelhouse else pricing_tool_for(pricelabs, pricing_tool)
     settings = {
         "pms_source": pms_source,
         # Always written (null when mapped) so a re-run after connecting a pricing tool clears
         # it: the upsert MERGES settings, it never drops a key.
-        "pricing_gap": None if (pricelabs or beyond) else (
-            gap or (BEYOND_UNCONNECTED_GAP if tool == "beyond" else PRICELABS_GAP)),
+        "pricing_gap": None if (pricelabs or beyond or wheelhouse) else (
+            gap or {"beyond": BEYOND_UNCONNECTED_GAP, "wheelhouse": WHEELHOUSE_UNCONNECTED_GAP}.get(
+                tool, PRICELABS_GAP)),
         # Always written for the same reason: the calendar writer reads it to refuse PMS price
         # writes that the pricing tool would overwrite on its next sync. The runner's
         # --pricing auto follows it.
@@ -377,6 +411,8 @@ def build_settings(property_id, airbnb, rankbreeze, markups, now, pms_name=PMS_N
         settings["intellihost_property_id"] = intellihost
     if beyond:
         settings["beyond_listing_id"] = str(beyond)
+    if wheelhouse:
+        settings["wheelhouse_listing_id"], settings["wheelhouse_channel"] = (str(v) for v in wheelhouse)
     if min_price is not None:
         settings["min_price"] = float(min_price)
     return settings
@@ -447,7 +483,7 @@ def rankbreeze_listings(client: ReadClient, url: str) -> list:
 
 
 PMS_LABEL = {"hospitable": "Hospitable", "guesty": "Guesty", "ownerrez": "OwnerRez"}
-PRICE_OWNER = {"pricelabs": "PriceLabs", "beyond": "Beyond"}
+PRICE_OWNER = {"pricelabs": "PriceLabs", "beyond": "Beyond", "wheelhouse": "Wheelhouse"}
 
 
 def main(argv=None) -> int:
@@ -465,9 +501,10 @@ def main(argv=None) -> int:
                          "needed, nothing written. Run this first, then ask only for the markup on each site")
     ap.add_argument("--min-price", action="append", default=[],
                     help='operator floor per property: "<property id or exact name>=<amount>" (repeat)')
-    ap.add_argument("--pricing", "--pricing-tool", dest="pricing", choices=("auto", "pricelabs", "beyond"),
-                    default="auto", help="who sets the prices: auto (PriceLabs if connected, else Beyond if "
-                    "connected, else the PMS), pricelabs, or beyond (maps each property to its Beyond listing)")
+    ap.add_argument("--pricing", "--pricing-tool", dest="pricing", choices=("auto", "pricelabs", "beyond", "wheelhouse"),
+                    default="auto", help="who sets the prices: auto (PriceLabs if connected, else Beyond, else "
+                    "Wheelhouse, else the PMS), pricelabs, beyond or wheelhouse (maps each property to its "
+                    "listing in that tool)")
     from _pms_registry import SUPPORTED as PMS_SUPPORTED
     ap.add_argument("--pms", default="auto",
                     help="auto (the one connected; required when two PMSs are connected), or one of: "
@@ -497,19 +534,23 @@ def main(argv=None) -> int:
         if pms == "hospitable":
             connections.key("hospitable")
         has = {}
-        for tool_name in ("pricelabs", "beyond"):
+        for tool_name in ("pricelabs", "beyond", "wheelhouse"):
             try:
                 connections.key(tool_name)
                 has[tool_name] = True
             except CannotAnalyze:
                 has[tool_name] = False
         pricing = args.pricing
+        connected = [t for t in ("pricelabs", "beyond", "wheelhouse") if has[t]]
+        # auto with two or more tools: the tool is chosen per property (PER PROPERTY above).
+        per_property_tool = pricing == "auto" and len(connected) > 1
         if pricing == "auto":
-            pricing = "pricelabs" if has["pricelabs"] else "beyond" if has["beyond"] else None
+            pricing = next(iter(connected), None)
         elif pricing == "pricelabs" and not has["pricelabs"]:
             raise SetupError("--pricing pricelabs, but no PRICELABS_API_KEY is set")
         has_pricelabs = pricing == "pricelabs"
-        maps_beyond = pricing == "beyond" and has["beyond"]
+        maps_beyond = (pricing == "beyond" or per_property_tool) and has["beyond"]
+        maps_wheelhouse = (pricing == "wheelhouse" or per_property_tool) and has["wheelhouse"]
         args.db.parent.mkdir(parents=True, exist_ok=True)
         store = Store(args.db)
         client = ReadClient(store, max_calls=400)
@@ -518,6 +559,7 @@ def main(argv=None) -> int:
                      sources.pages("/properties", {"include": "listings"}, normalize_property))["data"]
         pl_names = sources.pricelabs_inventory() if has_pricelabs else {}
         beyond_rows = BeyondSource(client, connections).listings() if maps_beyond else []
+        wheelhouse_rows = WheelhouseSource(client, connections).listings() if maps_wheelhouse else []
         props = [p for p in inventory if p.get("listed") is not False]
         if args.list_sites:
             # The sites are the PMS's to report, not the operator's to remember: with this list
@@ -562,8 +604,21 @@ def main(argv=None) -> int:
             p_markups, no_markup = property_markups(p, markups, overrides, pms)
             if no_markup:
                 unpriced.append((p.get("name") or p["id"], no_markup))
-            pl_pms, bid, how, unmapped = None, None, None, None
-            if maps_beyond:
+            pl_pms, bid, how, unmapped, wid = None, None, None, None, None
+            if per_property_tool:
+                pl_pms = pl_names.get(p["id"]) if has_pricelabs else None
+                if not pl_pms:
+                    why = ["no PriceLabs listing has this PMS id"] if has_pricelabs else []
+                    if maps_beyond:
+                        bid, how = match_beyond(p, beyond_rows, pms)
+                        why += [] if bid else [f"Beyond: {how}"]
+                    if maps_wheelhouse and not bid:
+                        wid, how = match_wheelhouse(p, wheelhouse_rows, pms)
+                        why += [] if wid else [f"Wheelhouse: {how}"]
+                    if not (bid or wid):
+                        missing.append((p.get("name") or p["id"], "; ".join(why)))
+                        continue
+            elif maps_beyond:
                 bid, how = match_beyond(p, beyond_rows, pms)
                 if not bid:
                     # still written as Beyond-priced (so no PMS price write goes through), with
@@ -572,7 +627,14 @@ def main(argv=None) -> int:
                                 f"Beyond listing ({how}); fix the name or channel link in Beyond and "
                                 "run setup_properties.py --pricing beyond again")
                     missing.append((p.get("name") or p["id"], how))
-            if has_pricelabs:
+            if maps_wheelhouse and not per_property_tool:
+                wid, how = match_wheelhouse(p, wheelhouse_rows, pms)
+                if not wid:
+                    unmapped = (f"Wheelhouse sets this property's prices, but it could not be matched to a "
+                                f"Wheelhouse listing ({how}); fix the name or channel link in Wheelhouse and "
+                                "run setup_properties.py --pricing wheelhouse again")
+                    missing.append((p.get("name") or p["id"], how))
+            if has_pricelabs and not (per_property_tool and not pl_pms):
                 pl_pms = pl_names.get(p["id"])
                 if not pl_pms:
                     missing.append((p.get("name") or p["id"], "no PriceLabs listing has this PMS id"))
@@ -590,13 +652,17 @@ def main(argv=None) -> int:
             rows.append({"property_id": p["id"], "display_name": p.get("name"), "airbnb_note": ab_note,
                          "settings": build_settings(p["id"], ab, match_rankbreeze(ab, rb) if rb else None, p_markups, now,
                                                     pms_name=pl_pms, pms_source=pms, intellihost=ih_map.get(ab or ""),
-                                                    pricelabs=has_pricelabs,
-                                                    pricing_tool="beyond" if pricing == "beyond" else "auto",
-                                                    min_price=floors.get(str(p["id"])), beyond=bid, gap=unmapped),
+                                                    pricelabs=has_pricelabs and bool(pl_pms),
+                                                    pricing_tool=pricing if pricing in ("beyond", "wheelhouse") else "auto",
+                                                    min_price=floors.get(str(p["id"])), beyond=bid, gap=unmapped,
+                                                    wheelhouse=wid),
                          "match": how})
         print(f"{label}: {len(props)} listed propert{'y' if len(props) == 1 else 'ies'}. {rb_note}."
               + (f" {ih_note}." if ih_note else ""))
-        if not pricing:
+        if per_property_tool:
+            print(f"  Pricing tool per property: {', '.join(PRICE_OWNER[t] for t in connected)} are connected; "
+                  "each property uses the first of these that has it (its line says which).")
+        elif not pricing:
             print("  ⚠️  No pricing tool (PriceLabs or Beyond) is connected: pricing-tool mapping is a named gap "
                   "on every property below (the 90-day runner cannot price until one is connected and setup "
                   "is run again).")
@@ -607,12 +673,18 @@ def main(argv=None) -> int:
         elif pricing == "pricelabs" and has["beyond"]:
             print("  Beyond is connected too; this setup maps PriceLabs. Run with --pricing beyond to price "
                   "through Beyond instead.")
-        tool_label = {"pricelabs": "PriceLabs", "beyond": "Beyond"}.get(pricing, "Pricing tool")
+        elif pricing == "wheelhouse" and not maps_wheelhouse:
+            print("  ⚠️  Wheelhouse sets the prices but WHEELHOUSE_API_KEY is not connected: every property below is "
+                  "marked Wheelhouse-priced (no PMS price write goes through) and the 90-day runner cannot read "
+                  "Wheelhouse until the key is connected and setup is run again.")
+        tool_label = PRICE_OWNER.get(pricing, "Pricing tool")
         from _mvp_analysis import OTA_ORDER
         ready = 0
         for r in rows:
             s = r["settings"]
-            mapped = has_pricelabs or "beyond_listing_id" in s
+            mapped = ("pricelabs_listing_id" in s if per_property_tool else has_pricelabs) \
+                or "beyond_listing_id" in s or "wheelhouse_listing_id" in s
+            row_label = PRICE_OWNER.get(s["pricing_tool"], tool_label) if per_property_tool else tool_label
             if not any(c in (s.get("channel_markup_pct") or {}) for c in OTA_ORDER):
                 # The market data is Airbnb-facing; with only a direct markup the card has no fair
                 # comparison and refuses. Say so here, not on the first run (Codex review 2026-09-28).
@@ -623,7 +695,7 @@ def main(argv=None) -> int:
             mark = (f"✅ ({r['match']})" if r.get("match") and mapped else "✅") if mapped else "— (gap)"
             # No PriceLabs or Beyond means the runner cannot price it (pricing_gap): ❌, never ✅.
             ready += bool(mapped)
-            print(f"  {'✅' if mapped else '❌'} {r['display_name']}: {tool_label} {mark}  "
+            print(f"  {'✅' if mapped else '❌'} {r['display_name']}: {row_label} {mark}  "
                   f"RankBreeze {'✅' if 'rankbreeze_listing_id' in s else '—'}  "
                   f"IntelliHost {'✅' if 'intellihost_property_id' in s else '—'}  "
                   f"Airbnb id {'✅' if 'airbnb_listing_id' in s else '—'}  "
@@ -633,9 +705,14 @@ def main(argv=None) -> int:
             if r.get("airbnb_note"):
                 print(f"      {r['airbnb_note']}")
         for name, why in missing:
-            if pricing == "beyond":
+            if per_property_tool:
+                print(f"  ❌ {name}: NOT IN ANY CONNECTED PRICING TOOL ({why}). The runner cannot price it.")
+            elif pricing == "beyond":
                 print(f"  ❌ {name}: NOT MAPPED TO BEYOND ({why}). Marked Beyond-priced; the runner cannot "
                       "read it until it is mapped.")
+            elif pricing == "wheelhouse":
+                print(f"  ❌ {name}: NOT MAPPED TO WHEELHOUSE ({why}). Marked Wheelhouse-priced; the runner "
+                      "cannot read it until it is mapped.")
             else:
                 print(f"  ❌ {name}: NOT IN PRICELABS under the same {label} id ({why}). The runner cannot price it.")
         for name, why in refused:
@@ -646,7 +723,9 @@ def main(argv=None) -> int:
                              f"{'the listing' if len(refused) == 1 else 'each listing'} need fixing "
                              "in PriceLabs first (each ❌ line above says what). Nothing was written.")
         if not rows:
-            raise SetupError(f"No {label} property maps to a PriceLabs listing, so there is nothing to set up"
+            raise SetupError(f"No {label} property maps to a listing in any connected pricing tool, so there is "
+                             "nothing to set up" if per_property_tool else
+                             f"No {label} property maps to a PriceLabs listing, so there is nothing to set up"
                              if has_pricelabs else f"{label} returned no listed property, so there is nothing to set up")
         print(f"Markups: {', '.join(f'{k} {v:g}%' for k, v in markups.items())}"
               + (f" ({len(overrides)} propert{'y has' if len(overrides) == 1 else 'ies have'} their own)" if overrides else ""))
