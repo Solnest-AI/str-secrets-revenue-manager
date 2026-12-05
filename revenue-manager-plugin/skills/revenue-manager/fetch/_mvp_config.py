@@ -37,9 +37,11 @@ KEYS = {
     "HOSTFULLY_API_KEY",
     "HOSTFULLY_AGENCY_UID",
     "BEYOND_TOKEN",
+    "WHEELHOUSE_API_KEY",
 }
 PROVIDERS = ("hospitable", "pricelabs", "airroi", "rankbreeze", "guesty", "ownerrez", "intellihost",
-             "hostaway", "lodgify", "uplisting", "smoobu", "hostfully", "beyond")
+             "hostaway", "lodgify", "uplisting", "smoobu", "hostfully", "beyond",
+             "wheelhouse")
 
 
 def read_text(path) -> str:
@@ -185,6 +187,7 @@ class Connections:
             "smoobu": ("SMOOBU_API_KEY",),
             "hostfully": ("HOSTFULLY_API_KEY",),
             "beyond": ("BEYOND_TOKEN",),
+            "wheelhouse": ("WHEELHOUSE_API_KEY",),
         }[provider]
         key = next((self.values[n] for n in names if self.values.get(n)), None)
         if not key:
@@ -237,9 +240,11 @@ def normalized_context(raw, property_id):
         "pricing_tool",
         "min_price",
         "beyond_listing_id",
+        "wheelhouse_listing_id",
+        "wheelhouse_channel",
     )
     out = {k: settings[k] for k in fields if k in settings}
-    # Which pricing tool owns this listing's prices: "pricelabs" / "beyond" / None (the PMS does).
+    # Which pricing tool owns this listing's prices: "pricelabs" / "beyond" / "wheelhouse" / None (the PMS does).
     # Rows written before setup stored the key follow the same rule setup uses today: mapped to
     # a PriceLabs listing means PriceLabs owns the prices.
     if "pricing_tool" not in out and settings.get("pricelabs_listing_id"):

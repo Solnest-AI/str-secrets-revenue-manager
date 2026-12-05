@@ -66,7 +66,7 @@ READ_FIELDS = ("price", "min_stay", "available")
 MAX_DATES = 60        # one plan = one vendor call; Hospitable's schema caps a PUT near 60
 HORIZON_DAYS = 366
 TOP_KEYS = {"listing_id", "target", "reason", "calendar_set", "calendar_restore", "unrestorable"}
-PRICING_TOOLS = {"pricelabs": "PriceLabs", "beyond": "Beyond"}
+PRICING_TOOLS = {"pricelabs": "PriceLabs", "beyond": "Beyond", "wheelhouse": "Wheelhouse"}
 UA = "Mozilla/5.0 (revenue-manager)"
 _ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
