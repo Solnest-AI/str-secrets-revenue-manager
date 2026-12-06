@@ -4,12 +4,14 @@
 Run from the skill directory:
     python3 fetch/analyze90.py --property "Property Name"
     python3 fetch/analyze90.py --property "Property Name" --pricing beyond
+    python3 fetch/analyze90.py --property "Property Name" --pricing wheelhouse
     python3 fetch/analyze90.py --show RUN_ID --details
 
 --pricing auto (default) uses the property's settings.pricing_tool from setup, else PriceLabs.
 Beyond is a DEGRADED mode: what Beyond's API does not supply (market percentiles, rule
 attribution, per-night min stay, a calculation time, sometimes a ceiling, a suggestions pile)
-is named at the top of the card, never guessed (_beyond_runner.py).
+is named at the top of the card, never guessed (_beyond_runner.py). Wheelhouse is read the same
+way, through the same degraded analysis, with its own gaps (_wheelhouse_runner.py).
 
 Default stdout is compact. Complete normalized evidence and daily calculations are
 saved in a private SQLite workbench outside the plugin. No provider writes or LLM API
@@ -35,6 +37,8 @@ from _mvp_sources import MarketRolledOver, Sources
 from _mvp_store import CannotAnalyze, ReadClient, Store, encode, utc_now
 from _tz import TimezoneDataMissing, resolve
 
+DEGRADED_TOOLS = ("beyond", "wheelhouse")  # pricing tools read through the degraded analysis
+
 
 def local_date(prop, as_of):
     try:
@@ -49,7 +53,8 @@ def compute(inputs, as_of, start, days):
     # PRD D12 (2026-09-20): reviews is a CONTEXT spoke, not a required input. Missing
     # or unreadable reviews fail that spoke and degrade the run; they do not block it.
     # The inputs listed here are the ones without which there is nothing to price.
-    beyond = inputs.get("pricing") == "beyond"
+    # Beyond and Wheelhouse share the degraded (non-PriceLabs) analysis
+    beyond = inputs.get("pricing") in DEGRADED_TOOLS
     required = (
         "property",
         "calendar",
@@ -62,7 +67,7 @@ def compute(inputs, as_of, start, days):
         "rules",
     )
     if beyond:
-        # market is optional (a named gap when unreadable); Beyond has no PriceLabs rules
+        # market is optional (a named gap when unreadable); neither tool has PriceLabs rules
         required = tuple(k for k in required if k not in ("market", "rules"))
     missing = [name for name in required if name not in inputs]
     if missing:
@@ -113,7 +118,7 @@ def compute(inputs, as_of, start, days):
         pile=inputs.get("pile"),
         rank_gap=inputs.get("rank_gap"),
         today=min(today, start),
-        **({"pricing": "beyond", "comps": inputs.get("comps")} if beyond else {}),
+        **({"pricing": inputs["pricing"], "comps": inputs.get("comps")} if beyond else {}),
     )
     result["named_comps"] = inputs.get("comps", {"status": "unavailable"})
     return result
@@ -219,8 +224,9 @@ def run_live(args, client, connections, as_of):
     if settings.get("pms_source") and settings["pms_source"] != sources.pms:
         raise CannotAnalyze(f"This property was set up from {settings['pms_source']}, but this run reads "
                             f"{sources.pms}; pass --pms {settings['pms_source']}")
-    if pricing_tool(getattr(args, "pricing", "auto"), settings) == "beyond":
-        inputs, start, errors = run_live_beyond(args, client, connections, sources, prop, context, start)
+    tool = pricing_tool(getattr(args, "pricing", "auto"), settings)
+    if tool in DEGRADED_TOOLS:
+        inputs, start, errors = run_live_beyond(args, client, connections, sources, prop, context, start, tool)
         return inputs, start, ([tz_note] if tz_note else []) + errors
     if settings.get("pricing_gap"):
         raise CannotAnalyze(settings["pricing_gap"])
@@ -293,19 +299,22 @@ def run_jobs(jobs, inputs, errors, client, connections, prop, settings, args):
     return inputs
 
 
-def run_live_beyond(args, client, connections, sources, prop, context, start):
-    """The Beyond path: PMS reads as always, Beyond for listing / calendar / overrides / market,
-    RankBreeze or IntelliHost for visibility, AirROI comps if connected. No PriceLabs call, no
-    rollover shift (that is PriceLabs' market data), no pile."""
-    from _beyond_runner import beyond_jobs
+def run_live_beyond(args, client, connections, sources, prop, context, start, tool="beyond"):
+    """The Beyond (or Wheelhouse) path: PMS reads as always, the tool for listing / calendar /
+    overrides / market, RankBreeze or IntelliHost for visibility, AirROI comps if connected. No
+    PriceLabs call, no rollover shift (that is PriceLabs' market data), no pile."""
+    if tool == "wheelhouse":
+        from _wheelhouse_runner import wheelhouse_jobs as tool_jobs
+    else:
+        from _beyond_runner import beyond_jobs as tool_jobs
     settings = context["settings"]
     pid = prop["id"]
-    inputs = {"property": prop, "context": context, "pricing": "beyond"}
+    inputs = {"property": prop, "context": context, "pricing": tool}
     jobs = {
         "calendar": lambda: sources.calendar(pid, start, args.days),
         "reservations": lambda: sources.reservations(pid, start, args.days),
         "reviews": lambda: sources.reviews(pid),
-        **beyond_jobs(settings, client, connections, start, args.days),
+        **tool_jobs(settings, client, connections, start, args.days),
     }
     vjobs, errors = visibility_jobs(settings, sources, client, connections, start, prop)
     jobs.update(vjobs)
@@ -373,8 +382,8 @@ def parser():
         "--inputs", type=Path, help="Offline normalized fixture bundle, including as_of and start"
     )
     ap.add_argument("--days", type=int, default=90, help="Forward calendar days, default 90 (7-90)")
-    ap.add_argument("--pricing", default="auto", choices=("auto", "pricelabs", "beyond"),
-                    help="auto (the property's setup), pricelabs or beyond")
+    ap.add_argument("--pricing", default="auto", choices=("auto", "pricelabs", "beyond", "wheelhouse"),
+                    help="auto (the property's setup), pricelabs, beyond or wheelhouse")
     from _pms_registry import SUPPORTED as PMS_SUPPORTED
     ap.add_argument("--pms", default="auto",
                     help="auto (the one connected; required when two PMSs are connected), or one of: "
@@ -481,7 +490,7 @@ def main(argv=None):
         facts = compute(inputs, as_of, start, args.days)
         if errors:
             facts.setdefault("notes", []).extend(errors)
-        if run["mode"] == "live" and inputs.get("pricing") != "beyond":
+        if run["mode"] == "live" and inputs.get("pricing") not in DEGRADED_TOOLS:
             # D14a: store the pile, latest-wins. Only on a LIVE run; a replay or a
             # fixture would overwrite "current" with something that is not.
             facts.setdefault("notes", []).append(

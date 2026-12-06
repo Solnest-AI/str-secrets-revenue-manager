@@ -156,9 +156,19 @@ tools refuse without `confirm: true` and guard the price (type, currency, min/ma
   PMS side.
 
 ### Wheelhouse (optional, not in the summit connections kit)
-- Base URL: `https://api.usewheelhouse.com/ss_api/v1/` · Auth: `X-User-API-Key`
-- Uses "custom rates" instead of "DSOs". Demand Signal endpoint = richer market data (separate
-  `IntegrationApiKey`). Changes: exact by-hand steps only.
+- Base URL: `https://api.usewheelhouse.com/ss_api/v1` · Auth: `X-Integration-Api-Key` (the RM API
+  key from Wheelhouse's "Api Key" page; `WHEELHOUSE_API_KEY` here). 60 requests a minute per key.
+- A listing is its channel's listing id plus `channel` (both from `GET /listings`); the wrong
+  channel is a 404, an inactive listing a 406.
+- The runner reads it with `analyze90.py --pricing wheelhouse` (`_wheelhouse.py`,
+  `_wheelhouse_runner.py`): price recommendations, the price calendar and custom rates, a degraded
+  card with every missing input named. DOCS-ONLY: no live account has tested it.
+- Uses "custom rates" instead of "DSOs". Changes: custom rates on a change card, applied with the
+  Apply button, exactly like PriceLabs.
+- Several pricing tools at once: `setup_properties.py --pricing auto` with two or more of PriceLabs,
+  Beyond and Wheelhouse connected picks the tool PER PROPERTY (PriceLabs if it has the property,
+  else Beyond, else Wheelhouse) and records it in that property's row; `analyze90.py --pricing auto`
+  then follows each row. One tool connected, or an explicit `--pricing`, works as before.
 
 ## Optional enrichment reference (read-only; detect-and-use; never a critical path)
 

@@ -85,7 +85,7 @@ Guesty For Hosts is sunset (2026-01-15): route those operators to Guesty Pro. No
 |---|---|---|
 | PriceLabs | `pricelabs_` or `mcp__pricelabs__` | **Primary: reads live-tested, full comp engine**; changes through the safe writer (`--target pricelabs`) |
 | Beyond | `beyond_` or `mcp__beyond__` | Supported, built from Beyond's docs: runner `--pricing beyond` (a degraded card, every gap named) and writer `--target beyond` |
-| Wheelhouse | `wheelhouse_` or `mcp__wheelhouse__` | Not in the summit kit: detect-and-use for reads, by-hand steps for changes |
+| Wheelhouse | `wheelhouse_` or `mcp__wheelhouse__` | Not in the summit kit, built from Wheelhouse's docs: runner `--pricing wheelhouse` (a degraded card, every gap named); changes are custom rates on a change card, applied with the Apply button like PriceLabs |
 
 ### Supabase detection (audit trail)
 
@@ -178,10 +178,21 @@ those gaps first. It prints the same "Recommended min price" line as PriceLabs. 
 through `apply_change.py --target beyond` (a change file with `"pms": "beyond"` routes there on
 its own; see `references/beyond.md`); no live Beyond account has tested them yet.
 
+**Wheelhouse instead of PriceLabs:** set up with `setup_properties.py --pricing wheelhouse`
+(WHEELHOUSE_API_KEY; it maps each PMS property to its Wheelhouse listing and channel by PMS id,
+Airbnb id or exact name, never a guess), then `analyze90.py --property "..."` follows the stored
+`pricing_tool`. The Wheelhouse card is always `degraded`, the same analysis as Beyond, and its GAPS
+block names what it priced without (market percentiles, rule grading, the min-stay comparison, a
+calculation time, sometimes a ceiling, a suggestions pile). Say those gaps first. A line starting
+`NOT MAPPED TO WHEELHOUSE`, `WHEELHOUSE KEY REFUSED` or `WHEELHOUSE LISTING INACTIVE` is the reason
+the card is blocked: say it and what fixes it. Wheelhouse changes are custom rates: propose them on a
+change card and the operator applies them with the Apply button, exactly like PriceLabs. No live
+Wheelhouse account has tested the reader yet.
+
 
 **A named gap is not an error.** The card says it at the top and still prices. The ones the code names today: no reviews API (Lodgify, Uplisting, Smoobu: `PRICED WITHOUT reviews`); no check-in or check-out day rules (Lodgify, Smoobu: nights read as having none, check blocked arrival days by hand); no nightly prices at all (no-rates mode); a PMS/PriceLabs sync mismatch withholds only that date (the whole run blocks above 20% of open nights). One real refusal to know: Hospitable in a currency without two decimals (JPY, KRW, VND, KWD, BHD and the like) is blocked rather than shown 100x off. Details: `pms-and-tools.md` and the PMS's own file.
 
-A property setup marked ❌ (Wheelhouse, no PriceLabs or Beyond listing, or only a direct-booking markup) cannot be priced here. Say so in one line with setup's reason and what would fix it (connect PriceLabs or Beyond and run setup again, or add a booking-site markup), and never run a pricing workflow for it by hand.
+A property setup marked ❌ (no PriceLabs, Beyond or Wheelhouse listing, or only a direct-booking markup) cannot be priced here. Say so in one line with setup's reason and what would fix it (connect PriceLabs, Beyond or Wheelhouse and run setup again, or add a booking-site markup), and never run a pricing workflow for it by hand.
 
 ## Step 1: Autonomy rules
 
@@ -575,7 +586,7 @@ After the recommendations, **offer** it, don't auto-generate: *"Want a spreadshe
    ```bash
    uv run --with tzdata --python 3.13 python fetch/apply_change.py rollback --target <TARGET> --journal <JOURNAL_FILE>
    ```
-6. **A tool the writer cannot reach** (it refuses, says "not installed in this version", or the tool isn't a target, like Wheelhouse): do NOT fall back to a raw MCP write. Give the operator the change as exact steps to do by hand: where to click, which listing and dates, which field, the old value and the new value. Ask them to say when it's done, then re-read the field yourself and confirm it matches before calling it done.
+6. **A tool the writer cannot reach** (it refuses, says "not installed in this version", or the tool isn't a target): do NOT fall back to a raw MCP write. Give the operator the change as exact steps to do by hand: where to click, which listing and dates, which field, the old value and the new value. Ask them to say when it's done, then re-read the field yourself and confirm it matches before calling it done.
 7. **Audit:** follow `audit.md` (the writer already logs its own change rows).
 8. Present a before → after summary.
 

@@ -242,9 +242,13 @@ Bash). Don't swap in `python` or `python3`: on a fresh Windows machine that open
 Microsoft Store instead of Python, and `uv run` never touches it. Keep `--with tzdata` too: Windows has no timezone
 database of its own, and every card blocks without it.
 
-**Wheelhouse, or no pricing tool at all:** setup still maps the properties and marks each one
-`❌ no pricing tool`. The Revenue Manager prices through PriceLabs or Beyond, so it cannot price
-those properties yet. Say so plainly in step 4 ("<property> has no PriceLabs or Beyond
+**Wheelhouse:** run setup with `--pricing wheelhouse` (it needs `WHEELHOUSE_API_KEY`). Each
+property is matched to its Wheelhouse listing; one it cannot match is `❌ NOT MAPPED TO WHEELHOUSE`
+with the reason.
+
+**No pricing tool at all:** setup still maps the properties and marks each one
+`❌ no pricing tool`. The Revenue Manager prices through PriceLabs, Beyond or Wheelhouse, so it
+cannot price those properties yet. Say so plainly in step 4 ("<property> has no pricing-tool
 listing, so it cannot be priced here"), and never offer one of them for the first run.
 
 ## 4. Done: the green check, then the first run
