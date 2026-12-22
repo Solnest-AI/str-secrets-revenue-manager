@@ -69,7 +69,8 @@ CHANNELS = {2018: "airbnb", 2002: "vrbo", 2009: "vrbo", 2010: "vrbo", 2005: "boo
             2007: "expedia", 2000: "direct", 2013: "direct"}
 DAY_STATUS = {"available": "AVAILABLE", "reserved": "RESERVED", "mreserved": "RESERVED",
               "pending": "RESERVED", "blocked": "BLOCKED", "mblocked": "BLOCKED", "hardblock": "BLOCKED"}
-UNIT_FIELDS = ("countAvailableUnits", "availableUnitsToSell", "countPendingUnits", "countBlockedUnits")
+UNIT_FIELDS = ("countAvailableUnits", "availableUnitsToSell", "countPendingUnits", "countBlockedUnits",
+               "countReservedUnits")
 _AIRBNB_ROOM = re.compile(r"airbnb\.[a-z.]+/rooms/(?:plus/)?(\d{5,25})", re.I)
 
 
@@ -148,7 +149,9 @@ def day_status(raw: dict) -> str:
 
 
 def is_multi_unit(raw: dict) -> bool:
-    return any(raw.get(k) is not None for k in UNIT_FIELDS)
+    """A listing or a calendar day of a listing with several units. A single house's days carry counts too, of 0 or 1
+    (read live 2026-12-22; the docs' samples send null), so only a count above 1 or the listing's own flag says so."""
+    return bool(raw.get("isMultiUnit")) or any((_int(raw.get(k)) or 0) > 1 for k in UNIT_FIELDS)
 
 
 def day_row(raw: dict, currency: str) -> dict:
@@ -340,6 +343,8 @@ class HostawaySource:
             raw = self._get(f"/listings/{urllib.parse.quote(str(pid))}", op="listing").get("result")
             if not isinstance(raw, dict) or str(raw.get("id")) != str(pid):
                 raise HostawayError("Hostaway returned another listing")
+            if is_multi_unit(raw):
+                raise HostawayError("Hostaway multi-unit listing: availability is a unit count, not read by the runner")
             self._currency[pid] = property_row(raw)["currency"]
         return self._currency[pid]
 
@@ -470,6 +475,8 @@ class HostawayCalendarTarget:
         raw = (self._call("GET", f"/v1/listings/{lid}") or {}).get("result")
         if not isinstance(raw, dict) or str(raw.get("id")) != lid:
             raise CannotWrite("Hostaway returned another listing (or none)")
+        if is_multi_unit(raw):
+            raise CannotWrite("Hostaway multi-unit listing: per-night writes are not supported")
         currency = raw.get("currencyCode")
         if not isinstance(currency, str) or not re.fullmatch(r"[A-Za-z]{3}", currency):
             raise CannotWrite("Hostaway listing has no currency")

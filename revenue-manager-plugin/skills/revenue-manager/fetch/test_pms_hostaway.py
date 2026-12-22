@@ -19,7 +19,7 @@ from _mvp_pms import analyze, normalize_calendar, normalize_property, normalize_
 from _mvp_store import CannotAnalyze
 from _mvp_write import CannotWrite
 from _pms_hostaway import (
-    HostawayCalendarTarget, HostawayError, HostawaySource, day_row, get_token, property_row,
+    HostawayCalendarTarget, HostawayError, HostawaySource, day_row, get_token, is_multi_unit, property_row,
     reservation_row, review_row, token_from_cache,
 )
 from _pms_target_kit import NoRedirect
@@ -87,6 +87,19 @@ class Calendar(unittest.TestCase):
 
     def test_missing_price_is_unknown_not_zero(self):
         self.assertIsNone(day_row(cday("2026-10-01", price=None), "USD")["price_cents"])
+
+
+class Units(unittest.TestCase):
+    """The counts Hostaway really sends (three live single houses, 2026-12-22)."""
+    def test_a_single_house_is_not_multi_unit(self):
+        free = dict(countAvailableUnits=1, availableUnitsToSell=1, countPendingUnits=0, countBlockedUnits=0, countReservedUnits=None)
+        booked = dict(free, availableUnitsToSell=0, countReservedUnits=1)
+        for raw in (cday("2026-10-01"), cday("2026-10-01", **free), cday("2026-10-01", "reserved", **booked), dict(LISTING, isMultiUnit=0)):
+            self.assertFalse(is_multi_unit(raw))
+
+    def test_several_units_are(self):
+        for raw in (cday("2026-10-01", countAvailableUnits=2), cday("2026-10-01", countReservedUnits=3), dict(LISTING, isMultiUnit=1)):
+            self.assertTrue(is_multi_unit(raw))
 
 
 class Reservations(unittest.TestCase):
