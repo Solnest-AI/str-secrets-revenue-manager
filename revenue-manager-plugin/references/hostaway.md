@@ -44,7 +44,8 @@ The write target's transport allows exactly calls 1, 3, 4 and 5 and refuses ever
 - **Calendar statuses.** `available` -> AVAILABLE; `reserved`, `mreserved`, `pending` -> RESERVED;
   `blocked`, `mblocked`, `hardBlock` -> BLOCKED; `conflicted` (deprecated) -> UNKNOWN. When `status`
   and `isAvailable` disagree the night is UNKNOWN (never a pick).
-- **Multi-unit listings** carry non-null `countAvailableUnits` etc. They are refused (read and write):
+- **Multi-unit listings** say `isMultiUnit: 1`, and their days count above 1 in `countAvailableUnits` etc. (a
+  single house's days carry counts of 0 or 1, read live 2026-12-22). They are refused (read and write):
   per-night availability there is a unit count.
 - **Reservation statuses.** new/modified -> accepted; cancelled -> cancelled (excluded from occupancy and
   revenue by the engine); pending/awaitingPayment/awaitingGuestVerification/unconfirmed -> request;
